@@ -22,10 +22,10 @@ group :development do
   # OmniAuth::Utils's.
   gem 'mutant', '~> 0.17.1', :platforms => :mri if RUBY_VERSION >= '3.3'
   gem 'mutant-rspec', '~> 0.17.1', :require => false, :platforms => :mri if RUBY_VERSION >= '3.3'
-  # Duel requires Ruby 3.4 or later. It profiles a regression with
+  # Duel requires Ruby 3.3 or later. It profiles a regression with
   # StackProf, which runs on CRuby only.
-  if Gem::Version.new(RUBY_VERSION) >= Gem::Version.new('3.4')
-    gem 'duel', '>= 0.3.0'
+  if Gem::Version.new(RUBY_VERSION) >= Gem::Version.new('3.3')
+    gem 'duel', '>= 0.3.2'
     gem 'stackprof', :platforms => :mri
   end
 end
