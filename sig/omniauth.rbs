@@ -201,7 +201,7 @@ module OmniAuth
     # Returns the options merged into every provider, or sets them.
     def options: (?false | Hash[Symbol, untyped] options) -> Hash[Symbol, untyped]
 
-    @options: Hash[Symbol, untyped]?
+    @options: Hash[Symbol, untyped]
 
     def provider: (Class | String | Symbol klass, *untyped args, **untyped opts) ?{ (*untyped) -> void } -> void
 
