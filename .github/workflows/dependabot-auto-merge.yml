@@ -1,0 +1,95 @@
+name: dependabot auto-merge
+# Merges a Dependabot patch or minor update once every check on it has passed.
+# Major updates are left for a person to merge. It runs for a few seconds each time
+# one of the workflows below finishes, so list every workflow that runs on pull
+# requests. If the branch needs an approving review, the review starts it again.
+on:
+  workflow_run:
+    workflows:
+      - "JRuby"
+      - "Ruby"
+      - "Perf"
+      - "TruffleRuby"
+    types: [completed]
+  pull_request_review:
+    types: [submitted]
+permissions:
+  contents: read
+concurrency:
+  group: dependabot-auto-merge-${{ github.event.workflow_run.head_sha || github.event.pull_request.head.sha }}
+jobs:
+  dependabot-auto-merge:
+    if: >-
+      (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request' &&
+       startsWith(github.event.workflow_run.head_branch, 'dependabot/')) ||
+      (github.event_name == 'pull_request_review' && github.event.pull_request.user.login == 'dependabot[bot]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      checks: read
+      contents: read
+      pull-requests: read
+      statuses: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      JOB: ${{ github.job }}
+      MERGE_METHOD: rebase
+      MERGE_TOKEN: ${{ secrets.DEPENDABOT_MERGE_TOKEN }}
+      SHA: ${{ github.event.workflow_run.head_sha || github.event.pull_request.head.sha }}
+    steps:
+    - name: Merge if Dependabot made every commit, no update is major, and every check passed
+      run: |
+        pr=$(gh api "repos/$GH_REPO/commits/$SHA/pulls" \
+          --jq '[.[] | select(.state == "open" and .head.sha == env.SHA and .user.login == "dependabot[bot]")][0].number // empty')
+        if [ -z "$pr" ]; then
+          echo "No open Dependabot pull request has $SHA as its head"
+          exit 0
+        fi
+        echo "Pull request #$pr"
+
+        commits=$(gh api --paginate "repos/$GH_REPO/pulls/$pr/commits?per_page=100" \
+          --jq '.[] | "\(.author.login // "") \(.commit.verification.verified)"')
+        if grep -qv '^dependabot\[bot\] true$' <<< "$commits"; then
+          echo "::notice::Not merging: the pull request has commits that Dependabot did not make"
+          exit 0
+        fi
+        types=$(gh api --paginate "repos/$GH_REPO/pulls/$pr/commits?per_page=100" --jq '.[].commit.message' |
+          sed -n 's/^ *update-type: *//p' | sort -u)
+        echo "Update types: ${types:-none}"
+        if [ -z "$types" ] || grep -qvE '^version-update:semver-(patch|minor)$' <<< "$types"; then
+          echo "::notice::Not merging: this is a major or unknown update, so it needs a person to merge it"
+          exit 0
+        fi
+
+        checks=$(gh api --paginate "repos/$GH_REPO/commits/$SHA/check-runs?per_page=100" \
+          --jq '.check_runs[] | select(.name != env.JOB) | "\(.status) \(.conclusion) \(.name)"')
+        status=$(gh api "repos/$GH_REPO/commits/$SHA/status" --jq '"\(.state) \(.total_count)"')
+        if [ -z "$checks" ] && [ "${status#* }" = 0 ]; then
+          echo "::notice::Not merging: no checks ran on this commit"
+          exit 0
+        fi
+        failed=$(grep '^completed ' <<< "$checks" | grep -vE '^completed (success|neutral|skipped) ' || true)
+        if [ -n "$failed" ] || [[ "$status" =~ ^(failure|error)\  ]]; then
+          echo "::notice::Not merging: some checks did not pass"
+          printf '%s\n' "$failed"
+          exit 0
+        fi
+        pending=$(grep -cvE '^(completed |$)' <<< "$checks" || true)
+        if [ "$pending" != 0 ] || [[ "$status" =~ ^pending\ [1-9] ]]; then
+          echo "Not merging yet: $pending check runs are still going (commit status: $status). The next workflow to finish runs this again."
+          exit 0
+        fi
+
+        decision=$(gh pr view "$pr" --json reviewDecision --jq .reviewDecision)
+        if [ "$decision" = REVIEW_REQUIRED ] || [ "$decision" = CHANGES_REQUESTED ]; then
+          echo "::notice::Every check passed, but the pull request needs an approving review. It merges once approved."
+          exit 0
+        fi
+        # The workflow's own token may not merge a change to .github/workflows, so the merge uses a personal
+        # access token with the repo and workflow scopes
+        if [ -z "$MERGE_TOKEN" ]; then
+          echo "::error::Can't merge: the DEPENDABOT_MERGE_TOKEN secret is not set"
+          exit 1
+        fi
+        GH_TOKEN=$MERGE_TOKEN gh pr merge "$pr" "--$MERGE_METHOD" --match-head-commit "$SHA"
