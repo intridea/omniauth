@@ -1,6 +1,6 @@
 name: dependabot auto-merge
 # Merges a Dependabot patch or minor update once every check on it has passed.
-# Major updates are left for a person to merge. It runs for a few seconds each time
+# Major updates, and updates whose kind it can't tell, are left for a person to merge. It runs for a few seconds each time
 # one of the workflows below finishes, so list every workflow that runs on pull
 # requests. If the branch needs an approving review, the review starts it again.
 on:
@@ -54,8 +54,23 @@ jobs:
           echo "::notice::Not merging: the pull request has commits that Dependabot did not make"
           exit 0
         fi
-        types=$(gh api --paginate "repos/$GH_REPO/pulls/$pr/commits?per_page=100" --jq '.[].commit.message' |
-          sed -n 's/^ *update-type: *//p' | sort -u)
+        messages=$(gh api --paginate "repos/$GH_REPO/pulls/$pr/commits?per_page=100" --jq '.[].commit.message')
+        types=$(sed -n 's/^ *update-type: *//p' <<< "$messages" | sort -u)
+        # An update to a version requirement, such as "Update rubocop requirement from ~> 1.92.0 to ~> 1.93.0", has no
+        # update-type, so compare the highest version on each side of the title instead, for a single dependency
+        title=$(gh pr view "$pr" --json title --jq .title)
+        if [ -z "$types" ] && [ "$(grep -c 'dependency-name:' <<< "$messages")" = 1 ] &&
+          [[ "$title" =~ \ from\ (.+)\ to\ (.+)$ ]]; then
+          old=$(grep -oE '[0-9]+(\.[0-9]+)*' <<< "${BASH_REMATCH[1]}" | sort -V | tail -n 1)
+          new=$(grep -oE '[0-9]+(\.[0-9]+)*' <<< "${BASH_REMATCH[2]%% in /*}" | sort -V | tail -n 1)
+          IFS=. read -r old_major old_minor _ <<< "$old"
+          IFS=. read -r new_major new_minor _ <<< "$new"
+          echo "Requirement versions: ${old:-none} to ${new:-none}"
+          if [ -n "$old" ] && [ -n "$new" ] && [ "$(printf '%s\n' "$old" "$new" | sort -V | tail -n 1)" = "$new" ] &&
+            [ "$old_major" = "$new_major" ] && { [ "$old_major" != 0 ] || [ "${old_minor:-0}" = "${new_minor:-0}" ]; }; then
+            types=version-update:semver-minor
+          fi
+        fi
         echo "Update types: ${types:-none}"
         if [ -z "$types" ] || grep -qvE '^version-update:semver-(patch|minor)$' <<< "$types"; then
           echo "::notice::Not merging: this is a major or unknown update, so it needs a person to merge it"
